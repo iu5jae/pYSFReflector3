@@ -1,54 +1,46 @@
+<?php
+// blocked.php - Compatible PHP 7.4 / 8.0+ / 8.1 / 8.2 / 8.3
+declare(strict_types=1);
+require_once __DIR__ . '/config.php';
+
+$db = openDb();
+?>
 <!doctype html>
 <html lang="en">
   <head>
-    <!-- Required meta tags -->
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
-	<meta http-equiv="refresh" content="60"/>
-    <!-- Bootstrap CSS -->
+    <meta http-equiv="refresh" content="<?php echo (int)REFRESH_BLOCKED; ?>"/>
     <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.1.3/css/bootstrap.min.css" integrity="sha384-MCw98/SFnGE8fJT3GXwEOngsV7Zt27NXFoaoApmYm81iuXoPkFOJwJ8ERdknLPMO" crossorigin="anonymous">
     <title>pYSF3 C4FM Multi Streams Reflector</title>
-	<meta name="author" content="IU5JAE, IK5XMK, grupporadiofirenze.net">
-	<meta name="copyright" content="open source software for hamradio">
-	<meta name="keywords" content="c4fm, reflector, ysf protocol, yaesu, gruppo radio firenze">
-	<style>
-	a:link {
-		text-decoration: none;
-	}
-	a:visited {
-		text-decoration: none;
-	}
-	a:hover {
-	text-decoration: none;
-	}
-	a:active {
-		text-decoration: none;
-	}
-	</style>
+    <meta name="author" content="IU5JAE, IK5XMK, grupporadiofirenze.net">
+    <meta name="copyright" content="open source software for hamradio">
+    <meta name="keywords" content="c4fm, reflector, ysf protocol, yaesu, gruppo radio firenze">
+    <style>
+      a:link, a:visited, a:hover, a:active { text-decoration: none; }
+    </style>
   </head>
-  
   <body>
-  
+
 <div class="pos-f-t">
   <div class="collapse" id="navbarToggleExternalContent">
     <div class="bg-light p-4">
       <h4 class="text-black">Menu</h4>
-      <!-- <span class="text-muted">Toggleable via the navbar brand.</span> -->
-	  <a class="nav-item nav-link text-black" href="./main.php">Main - QSO traffic</a>
+      <a class="nav-item nav-link text-black" href="./main.php">Main - QSO traffic</a>
       <a class="nav-item nav-link text-black" href="./linked.php">Repeaters, hotspots and bridges linked</a>
       <a class="nav-item nav-link text-black" href="./blocked.php">Callsigns blocked in time</a>
     </div>
   </div>
   <nav class="navbar navbar-light bg-white">
     <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarToggleExternalContent" aria-controls="navbarToggleExternalContent" aria-expanded="false" aria-label="Toggle navigation">
-		<span class="navbar-toggler-icon"></span>
-		<a class="navbar-brand" href="#">
-			<img src="http://xlx039.dmrbrescia.it/db/img/logo_bm2222.jpg" width="100" height="100" alt="BM2222"> <!-- set image path and description -->
-		</a>
+      <span class="navbar-toggler-icon"></span>
+      <a class="navbar-brand" href="#">
+        <img src="http://xlx039.dmrbrescia.it/db/img/logo_bm2222.jpg" width="100" height="100" alt="BM2222">
+      </a>
     </button>
-		<span class="navbar-text">
-		<a class="text-dark" href="http://www.grupporadiofirenze.net"><button type="button" class="btn btn-primary">pYSF3 C4FM Multi Streams Reflector</button></a>
-	</span>	
+    <span class="navbar-text">
+      <a class="text-dark" href="http://www.grupporadiofirenze.net"><button type="button" class="btn btn-primary">pYSF3 C4FM Multi Streams Reflector</button></a>
+    </span>
   </nav>
 </div>
 
@@ -64,15 +56,27 @@
     </tr>
   </thead>
   <tbody>
- <?php
-// set path/db name
-$db = new SQLite3('/opt/pysfreflector/collector3.db');
-$res = $db->query('SELECT * FROM blocked ORDER BY time');
-$nr = 1;
-while ($row = $res->fetchArray()) {
-    echo "<th scope='row'>{$nr}</th><td>{$row['call']}</td><td>{$row['time']}</td><td>{$row['BR']}</td><td>{$row['TR']}</td>";
-	echo "</tr>";
-	++$nr;
+<?php
+if ($db === null) {
+    echo '<tr><td colspan="5">Database non disponibile</td></tr>';
+} else {
+    $res = runQuery($db, 'SELECT * FROM blocked ORDER BY time');
+    $nr = 1;
+    if ($res === null) {
+        echo '<tr><td colspan="5">Errore query blocked</td></tr>';
+    } else {
+        while (($row = $res->fetchArray(SQLITE3_ASSOC)) !== false) {
+            echo "<tr>";
+            echo "<th scope='row'>" . $nr . "</th>";
+            echo "<td>" . h($row['call'] ?? '') . "</td>";
+            echo "<td>" . h($row['time'] ?? '') . "</td>";
+            echo "<td>" . h($row['BR'] ?? '') . "</td>";
+            echo "<td>" . h($row['TR'] ?? '') . "</td>";
+            echo "</tr>\n";
+            ++$nr;
+        }
+        $res->finalize();
+    }
 }
 ?>
   </tbody>
@@ -80,22 +84,18 @@ while ($row = $res->fetchArray()) {
 </div>
 
 <footer class="bg-light text-center text-lg-start">
-  <div class="text-center p-3" style="background-color: rgba(0, 0, 0, 0.2);">
- <?php
-$res = $db->query('SELECT * FROM reflector');
-$row = $res->fetchArray();
-echo "<b>Reflector:</b>#{$row['REF_ID']} <b>Ver:</b> {$row['ver']} <b>Description:</b>{$row['REF_DESC']} <b>Aprs:</b>{$row['APRS_EN']} <b>Active streams:</b>{$row['dgid_list']} <b>Default stream:</b>{$row['dgid_def']} <b>Local stream:</b>{$row['dgid_loc']}";
-?>	
-    <br>
-    <a class="text-dark" href="<?php echo "http://".$row['web']; ?>"><button type="button" class="btn btn-primary">web site</button></a>
-    <a class="text-dark" href="<?php echo "mailto:".$row['contact']; ?>"><button type="button" class="btn btn-primary">@</button></a>
-  </div>
+<?php
+if ($db !== null) {
+    renderFooter($db);
+    $db->close();
+} else {
+    echo '<div class="text-center p-3" style="background-color: rgba(0,0,0,0.2);">Reflector: DB non disponibile</div>';
+}
+?>
 </footer>
 
-    <!-- Optional JavaScript -->
-    <!-- jQuery first, then Popper.js, then Bootstrap JS -->
-    <script src="https://code.jquery.com/jquery-3.3.1.slim.min.js" integrity="sha384-q8i/X+965DzO0rT7abK41JStQIAqVgRVzpbzo5smXKp4YfRvH+8abtTE1Pi6jizo" crossorigin="anonymous"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/popper.js/1.14.3/umd/popper.min.js" integrity="sha384-ZMP7rVo3mIykV+2+9J3UJ46jBk0WLaUAdn689aCwoqbBJiSnjAK/l8WvCWPIPm49" crossorigin="anonymous"></script>
-    <script src="https://stackpath.bootstrapcdn.com/bootstrap/4.1.3/js/bootstrap.min.js" integrity="sha384-ChfqqxuZUCnJSK3+MXmPNIyE6ZbWh2IMqE241rYiqJxyMiZ6OW/JmZQ5stwEULTy" crossorigin="anonymous"></script>
+<script src="https://code.jquery.com/jquery-3.3.1.slim.min.js" integrity="sha384-q8i/X+965DzO0rT7abK41JStQIAqVgRVzpbzo5smXKp4YfRvH+8abtTE1Pi6jizo" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/popper.js/1.14.3/umd/popper.min.js" integrity="sha384-ZMP7rVo3mIykV+2+9J3UJ46jBk0WLaUAdn689aCwoqbBJiSnjAK/l8WvCWPIPm49" crossorigin="anonymous"></script>
+<script src="https://stackpath.bootstrapcdn.com/bootstrap/4.1.3/js/bootstrap.min.js" integrity="sha384-ChfqqxuZUCnJSK3+MXmPNIyE6ZbWh2IMqE241rYiqJxyMiZ6OW/JmZQ5stwEULTy" crossorigin="anonymous"></script>
   </body>
 </html>

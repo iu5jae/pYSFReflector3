@@ -4,7 +4,7 @@
 #
 #    Created by David Bencini (IK5XMK) on 01/11/2021.
 #    Copyright 2021 David Bencini (IK5XMK). All rights reserved.
-
+#
 #    This program is free software: you can redistribute it and/or modify
 #    it under the terms of the GNU General Public License as published by
 #    the Free Software Foundation, either version 3 of the License, or
@@ -25,7 +25,7 @@ import json
 import sys
 from   threading import Lock
 import datetime as dt
-from   datetime import datetime
+from   datetime import datetime, timezone
 import re
 import sqlite3
 import os
@@ -46,7 +46,7 @@ ser_lnks = {"BM_2222":"E0C4W", "XLX-Link":"G0gBJ","BlueDV":"F5ZFW"}
 
 # do you need DGID/Descriptions ?
 gid_desc = { "9":"Local_reflector",
-	    "22":"MP_Italia",
+        "22":"MP_Italia",
             "30":"MP_Lazio",
             "31":"MP_Sardegna",
             "32":"MP_Umbria",
@@ -96,51 +96,68 @@ strm_blk = {}
 
 lock = Lock()
 
+
+def utc_now():
+    return datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def create_connection(db_file):
     if os.path.exists(db_file):
         os.remove(db_file)
         print("old db removed")
     else:
-        print("db doesn't exist, make new one and connect it")    
+        print("db doesn't exist, make new one and connect it")
     conn = None
-    conn = sqlite3.connect(db_file, check_same_thread=False)
+    conn = sqlite3.connect(db_file, check_same_thread=False, timeout=10)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+    except Exception as e:
+        print("WAL pragma failed: " + str(e))
     return conn
+
 
 def get_start_time_from_db(_st_id):
     lock.acquire()
-    sql = "SELECT time FROM streams WHERE stream_id = '" + _st_id + "';"
-    c = conn.cursor()
-    c.execute(sql)
-    record = c.fetchone()
-    lock.release()
+    try:
+        sql = "SELECT time FROM streams WHERE stream_id = ?;"
+        c = conn.cursor()
+        c.execute(sql, (_st_id,))
+        record = c.fetchone()
+    finally:
+        lock.release()
     try:
         t_start = record[0]
-    except:
+    except Exception:
         t_start = ''
     return(t_start)
-    
+
+
 def obscure_IP(IP): # privacy rule
     global obs_IP
     tmp = IP.split(".")
-    tmp[3] = "***" # hide only last byte
-    my_ip = tmp[0] + "." + tmp[1] + "." + tmp[2] + "." + tmp[3]
+    if len(tmp) == 4:
+        tmp[3] = "***" # hide only last byte
+        my_ip = tmp[0] + "." + tmp[1] + "." + tmp[2] + "." + tmp[3]
+    else:
+        my_ip = IP
     return(my_ip)
+
 
 def calc_qso_time(t2, t1):
     d = "999"
     try:
         start_dt = dt.datetime.strptime(t1, '%H:%M:%S')
         end_dt = dt.datetime.strptime(t2, '%H:%M:%S')
-        diff = (end_dt - start_dt) 
-        diff.seconds/60
+        diff = (end_dt - start_dt)
         d = str(diff)
-    except:
+    except Exception:
         pass
     return(d)
 
-def purge_call(call): 
-    pattern = r'[/-]' 
-    re_call = re.sub(pattern,"+",call) 
+
+def purge_call(call):
+    pattern = r'[/-]'
+    re_call = re.sub(pattern, "+", call)
     res = re_call.find("+")
     if ( res > 0 ):
         my_call = re_call[:res]
@@ -148,253 +165,262 @@ def purge_call(call):
         my_call = call
     return(my_call)
 
+
 def add_time():
     return (time.strftime("%Y:%m:%d %H:%M:%S", time.localtime()))
+
 
 def pingpong(s):
     global srv_addr_port
     while True:
-        s.sendto(b'PING',  srv_addr_port)
+        try:
+            s.sendto(str.encode("PING"), srv_addr_port)
+        except Exception as e:
+            print(add_time() + " ping error: " + str(e))
         time.sleep(10)
 
+
 def timeout(s):
+    global bye_msg
+    global srv_addr_port
+    global t_out
     while True:
-        global bye_msg
-        global srv_addr_port
-        global t_out
         lock.acquire()
         t_out = t_out + 1
+        cur = t_out
         lock.release()
-        if ( t_out == 60 ):
+        if ( cur == 60 ):
             print(add_time() + " timeout, no PONG answer from server")
-            s.sendto(str.encode(bye_msg), srv_addr_port)
-            time.sleep(3)
-            print(add_time() + " sent BYE, and call the server again (waiting for 60 secs)")
-            s.sendto(str.encode(conn_msg), srv_addr_port)
+            try:
+                s.sendto(str.encode(bye_msg), srv_addr_port)
+                time.sleep(3)
+                print(add_time() + " sent BYE, and call the server again (waiting for 60 secs)")
+                s.sendto(str.encode(conn_msg), srv_addr_port)
+            except Exception as e:
+                print(add_time() + " timeout send error: " + str(e))
             lock.acquire()
             t_out = 0
             lock.release()
         time.sleep(1)
 
-# *** STREAMS TABLE        
+
+# *** STREAMS TABLE
 def insert_new_stream_in_table(rec):
     lock.acquire()
-    now = datetime.now() # current date and time
-    date_time = now.strftime("%Y-%m-%d %H:%M:%S")
-    sql_insert_values = "INSERT INTO streams VALUES ('" + rec["status"] + "', \
-                                                     '" + rec["stream_id"] + "', \
-                                                     '" + rec["call"] + "', \
-                                                     '" + rec["target"] + "', \
-                                                     '" + rec["gw"] + "', \
-                                                     '" + rec["dgid"] + "', \
-                                                     '" + rec["gid_desc"] + "', \
-                                                     '" + rec["time"] + "', \
-                                                     '" + rec["CS"] + "', \
-                                                     '" + rec["CM"] + "', \
-                                                     '" + rec["FT"] + "', \
-                                                     '" + rec["Dev"] + "', \
-                                                     '" + rec["MR"] + "', \
-                                                     '" + rec["VoIP"] + "', \
-                                                     '" + rec["DT"] + "', \
-                                                     '" + rec["SQL"] + "', \
-                                                     '" + rec["SQC"] + "', \
-                                                     '" + rec["latitude"] + "', \
-                                                     '" + rec["longitude"] + "', \
-                                                     '" + rec["aprs"] + "', \
-                                                     '" + rec["radio_code"] + "', \
-                                                     '" + rec["station_id"] + "', \
-                                                     '" + rec["radio_id"] + "', \
-                                                     '" + rec["dst"] + "', \
-                                                     '" + rec["src"] + "', \
-                                                     '" + rec["uplink"] + "', \
-                                                     '" + rec["downlink"] + "', \
-                                                     '" + rec["downlink_id"] + "', \
-                                                     '" + rec["uplink_id"] + "', \
-                                                     '" + date_time + "');"
-    c = conn.cursor()
-    c.execute(sql_insert_values)
-    conn.commit()
-    lock.release()
-    print(f"({rec['status']}) {rec['call']} [stream: {rec['stream_id']} dgid: {rec['dgid']}/{rec['gid_desc']} at: {rec['time']}]")
+    try:
+        now = datetime.now(tz=timezone.utc)
+        date_time = now.strftime("%Y-%m-%d %H:%M:%S")
+        sql_insert_values = """INSERT INTO streams (status, stream_id, call, target, gw, dgid, gid_desc, time,
+                               CS, CM, FT, Dev, MR, VoIP, DT, SQL, SQC, latitude, longitude, aprs,
+                               radio_code, station_id, radio_id, dst, src, uplink, downlink,
+                               downlink_id, uplink_id, date_time)
+                               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+        c = conn.cursor()
+        c.execute(sql_insert_values, (
+            rec.get("status", ""), rec.get("stream_id", ""), rec.get("call", ""),
+            rec.get("target", ""), rec.get("gw", ""), rec.get("dgid", ""),
+            rec.get("gid_desc", ""), rec.get("time", ""), rec.get("CS", ""),
+            rec.get("CM", ""), rec.get("FT", ""), rec.get("Dev", ""),
+            rec.get("MR", ""), rec.get("VoIP", ""), rec.get("DT", ""),
+            rec.get("SQL", ""), rec.get("SQC", ""), rec.get("latitude", ""),
+            rec.get("longitude", ""), rec.get("aprs", ""), rec.get("radio_code", ""),
+            rec.get("station_id", ""), rec.get("radio_id", ""), rec.get("dst", ""),
+            rec.get("src", ""), rec.get("uplink", ""), rec.get("downlink", ""),
+            rec.get("downlink_id", ""), rec.get("uplink_id", ""), date_time,
+        ))
+        conn.commit()
+    finally:
+        lock.release()
+    print(f"({rec.get('status','')}) {rec.get('call','')} [stream: {rec.get('stream_id','')} dgid: {rec.get('dgid','')}/{rec.get('gid_desc','')} at: {rec.get('time','')}]")
+
 
 def close_stream_in_table(st_id, _status, _time):
     lock.acquire()
-    sql_update_values = "UPDATE streams SET status = '" + _status + "', time = '" + _time + "' WHERE stream_id = '" + st_id + "';"
-    c = conn.cursor()
-    c.execute(sql_update_values)
-    conn.commit()
-    lock.release()
-    print(f"(TX closing) [stream: {st_id} status: {_status} at: {_time}]")   
+    try:
+        sql_update_values = "UPDATE streams SET status = ?, time = ? WHERE stream_id = ?;"
+        c = conn.cursor()
+        c.execute(sql_update_values, (_status, _time, st_id))
+        conn.commit()
+    finally:
+        lock.release()
+    print(f"(TX closing) [stream: {st_id} status: {_status} at: {_time}]")
+
 
 def update01_stream_in_table(_st_id, _downlink_id, _uplink_id):
     lock.acquire()
-    sql_update_values = "UPDATE streams SET downlink_id = '" + _downlink_id + "', uplink_id = '" + _uplink_id + "'  WHERE stream_id = '" + _st_id + "';"
-    c = conn.cursor()
-    c.execute(sql_update_values)
-    conn.commit()
-    lock.release()
+    try:
+        sql_update_values = "UPDATE streams SET downlink_id = ?, uplink_id = ? WHERE stream_id = ?;"
+        c = conn.cursor()
+        c.execute(sql_update_values, (_downlink_id, _uplink_id, _st_id))
+        conn.commit()
+    finally:
+        lock.release()
+
 
 def update02_stream_in_table(_st_id, _station_id, _radio_id):
     lock.acquire()
-    if ( _radio_id == "" ):
-        # check in db if DT = 3 then radio_id = target[5:]
-        sql = "SELECT DT, target  FROM streams WHERE stream_id ='"+ _st_id +"';"
+    try:
+        if ( _radio_id == "" ):
+            # check in db if DT = 3 then radio_id = target[5:]
+            sql = "SELECT DT, target FROM streams WHERE stream_id = ?;"
+            c = conn.cursor()
+            c.execute(sql, (_st_id,))
+            record = c.fetchone()
+            if record is not None:
+                DT = record[0]
+                target = record[1]
+                if ( DT == "3"):
+                    _radio_id = target[5:]
+        sql_update_values = "UPDATE streams SET station_id = ?, radio_id = ? WHERE stream_id = ?;"
         c = conn.cursor()
-        c.execute(sql)
-        record = c.fetchone()
-        DT = record[0]
-        target = record[1]
-        if ( DT == "3"):
-            _radio_id = target[5:]
-    sql_update_values = "UPDATE streams SET station_id = '" + _station_id + "', radio_id = '" + _radio_id + "'  WHERE stream_id = '" + _st_id + "';"
-    c = conn.cursor()
-    c.execute(sql_update_values)
-    conn.commit()
-    lock.release()   
+        c.execute(sql_update_values, (_station_id, _radio_id, _st_id))
+        conn.commit()
+    finally:
+        lock.release()
+
 
 def update03_stream_in_table(_st_id, _radio_code):
     lock.acquire()
-    # yaesu rtx models 
-    if ( _radio_code =="43" ):
-        _radio_code = "FT-70D"
-    elif ( _radio_code =="48" ):
-        _radio_code = "FT- 3D"
-    elif ( _radio_code =="39" ):
-        _radio_code = "FT-991"
-    elif ( _radio_code =="52" ):
-        _radio_code = "FTM500" # update 17.05.2023
-    elif ( _radio_code =="37" ):
-        _radio_code = "FTM400"
-    elif ( _radio_code =="49" ):
-        _radio_code = "FTM300"
-    elif ( _radio_code =="55" ):
-        _radio_code = "FTM310" # update 25.11.2025
-    elif ( _radio_code =="36" ):
-        _radio_code = "FT-1XD"
-    elif ( _radio_code =="46" ):
-        _radio_code = "FT7250"
-    elif ( _radio_code =="40" ):
-        _radio_code = "FT- 2D"
-    elif ( _radio_code =="41" ):
-        _radio_code = "FTM100"
-    elif ( _radio_code =="51" ):
-        _radio_code = "FT- 5D"
-    elif ( _radio_code =="45" ):
-        _radio_code = "FT3207"	
-    elif ( _radio_code =="50" ): # update 02.10.2022
-        _radio_code = "FTM200"
-    elif ( _radio_code =="53" ): # update 28.03.2025
-        _radio_code = "FTM510"
-    elif ( _radio_code =="42" ): # update 28.03.2025
-        _radio_code = "FTM3200"        
-    # check in db if radio_id match a serial, so it is a link/bridge 
-    sql = "SELECT radio_id FROM streams WHERE stream_id ='"+ _st_id +"';"
-    c = conn.cursor()
-    c.execute(sql)
-    record = c.fetchone()
     try:
-        radio_id = record[0]
-    except:
-        radio_id = 'unknown'
-    radio_id = record[0]
-    for key in ser_lnks:
-        if ( ser_lnks[key] == radio_id ):
-            _radio_code = key
-            break
-    sql_update_values = "UPDATE streams SET radio_code = '" + _radio_code + "' WHERE stream_id = '" + _st_id + "';"
-    c = conn.cursor()
-    c.execute(sql_update_values)
-    conn.commit()
-    lock.release()
+        # yaesu rtx models
+        if ( _radio_code =="43" ):
+            _radio_code = "FT-70D"
+        elif ( _radio_code =="48" ):
+            _radio_code = "FT- 3D"
+        elif ( _radio_code =="39" ):
+            _radio_code = "FT-991"
+        elif ( _radio_code =="52" ):
+            _radio_code = "FTM500" # update 17.05.2023
+        elif ( _radio_code =="37" ):
+            _radio_code = "FTM400"
+        elif ( _radio_code =="49" ):
+            _radio_code = "FTM300"
+        elif ( _radio_code =="55" ):
+            _radio_code = "FTM310" # update 25.11.2025
+        elif ( _radio_code =="36" ):
+            _radio_code = "FT-1XD"
+        elif ( _radio_code =="46" ):
+            _radio_code = "FT7250"
+        elif ( _radio_code =="40" ):
+            _radio_code = "FT- 2D"
+        elif ( _radio_code =="41" ):
+            _radio_code = "FTM100"
+        elif ( _radio_code =="51" ):
+            _radio_code = "FT- 5D"
+        elif ( _radio_code =="45" ):
+            _radio_code = "FT3207"
+        elif ( _radio_code =="50" ): # update 02.10.2022
+            _radio_code = "FTM200"
+        elif ( _radio_code =="53" ): # update 28.03.2025
+            _radio_code = "FTM510"
+        elif ( _radio_code =="42" ): # update 28.03.2025
+            _radio_code = "FTM3200"
+        # check in db if radio_id match a serial, so it is a link/bridge
+        sql = "SELECT radio_id FROM streams WHERE stream_id = ?;"
+        c = conn.cursor()
+        c.execute(sql, (_st_id,))
+        record = c.fetchone()
+        radio_id = record[0] if record is not None else 'unknown'
+        for key in ser_lnks:
+            if ( ser_lnks[key] == radio_id ):
+                _radio_code = key
+                break
+        sql_update_values = "UPDATE streams SET radio_code = ? WHERE stream_id = ?;"
+        c = conn.cursor()
+        c.execute(sql_update_values, (_radio_code, _st_id))
+        conn.commit()
+    finally:
+        lock.release()
+
 
 def update04_stream_in_table(_st_id, _latitude, _longitude):
     lock.acquire()
-    sql_update_values = "UPDATE streams SET latitude = '" + _latitude + "', longitude = '" + _longitude + "'  WHERE stream_id = '" + _st_id + "';"
-    c = conn.cursor()
-    c.execute(sql_update_values)
-    conn.commit()
-    lock.release()
+    try:
+        sql_update_values = "UPDATE streams SET latitude = ?, longitude = ? WHERE stream_id = ?;"
+        c = conn.cursor()
+        c.execute(sql_update_values, (_latitude, _longitude, _st_id))
+        conn.commit()
+    finally:
+        lock.release()
+
 
 def update05_stream_in_table(_st_id, _dst, _src, _uplink, _downlink):
     lock.acquire()
-    sql_update_values = "UPDATE streams SET dst = '" + _dst + "', src = '" + _src + "', uplink = '" + _uplink + "', downlink = '" + _downlink + "' WHERE stream_id = '" + _st_id + "';"
-    c = conn.cursor()
-    c.execute(sql_update_values)
-    conn.commit()
-    lock.release()
+    try:
+        sql_update_values = "UPDATE streams SET dst = ?, src = ?, uplink = ?, downlink = ? WHERE stream_id = ?;"
+        c = conn.cursor()
+        c.execute(sql_update_values, (_dst, _src, _uplink, _downlink, _st_id))
+        conn.commit()
+    finally:
+        lock.release()
+
 
 # *** REFLECTOR INFO TABLE
 def update_reflector_table(rec):
     global aprs_active
     global aprs_ssid
-    now = datetime.now() # add starting connection date and time
-    date_time = now.strftime("%Y-%m-%d %H:%M:%S")    
+    date_time = utc_now()
     lock.acquire()
-    sql_insert_values = "INSERT INTO reflector (system,ver,REF_ID,REF_NAME,REF_DESC,date_time,APRS_EN,APRS_SSID,contact,web,dgid_loc,dgid_def,dgid_list) \
-                         VALUES ('" + rec["system"] + "', \
-                                 '" + rec["ver"] + "', \
-                                 '" + rec["REF_ID"] + "', \
-                                 '" + rec["REF_NAME"] + "', \
-                                 '" + rec["REF_DESC"] + "', \
-                                 '" + date_time + "', \
-                                 '" + rec["APRS_EN"] + "', \
-                                 '" + rec["APRS_SSID"] + "', \
-                                 '" + rec["contact"] + "', \
-                                 '" + rec["web"] + "', \
-                                 '" + rec["dgid_loc"] + "', \
-                                 '" + rec["dgid_def"] + "', \
-                                 '" + rec["dgid_list"] + "');"
-    c = conn.cursor()
-    c.execute(sql_insert_values)
-    conn.commit()
-    lock.release()
-    aprs_active = rec["APRS_EN"]
-    aprs_ssid = rec["APRS_SSID"]
-    print(f"reflector: {rec['REF_ID']} aprs: {rec['APRS_EN']} ready at: " + add_time())
+    try:
+        sql_insert_values = """INSERT INTO reflector (system, ver, REF_ID, REF_NAME, REF_DESC, date_time,
+                               APRS_EN, APRS_SSID, contact, web, dgid_loc, dgid_def, dgid_list)
+                               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+        c = conn.cursor()
+        c.execute(sql_insert_values, (
+            rec.get("system", ""), rec.get("ver", ""), rec.get("REF_ID", ""),
+            rec.get("REF_NAME", ""), rec.get("REF_DESC", ""), date_time,
+            rec.get("APRS_EN", ""), rec.get("APRS_SSID", ""), rec.get("contact", ""),
+            rec.get("web", ""), rec.get("dgid_loc", ""), rec.get("dgid_def", ""),
+            rec.get("dgid_list", ""),
+        ))
+        conn.commit()
+    finally:
+        lock.release()
+    aprs_active = rec.get("APRS_EN", "")
+    aprs_ssid = rec.get("APRS_SSID", "")
+    print(f"reflector: {rec.get('REF_ID','')} aprs: {rec.get('APRS_EN','')} ready at: " + add_time())
 
-# *** CONNCTED TABLE
+
+# *** CONNECTED TABLE
 def update_connected_table(rec):
     print(f"==>linked GW:{rec['call']}:{rec['DGID']}:{rec['T_HOLD']}:{rec['BTH_DGID']}")
     lock.acquire()
-    sql_insert_values = "INSERT INTO connected (linked,call,IP,port,TC,CF,LO,LK,DGID,T_HOLD,BTH_DGID,BTH_TOUT,BTH_TCORR) \
-                         VALUES ('" + rec["linked"] + "', \
-                                 '" + rec["call"] + "', \
-                                 '" + rec["IP"] + "', \
-                                 '" + rec["port"] + "', \
-                                 '" + rec["TC"] + "', \
-                                 '" + rec["CF"] + "', \
-                                 '" + rec["LO"] + "', \
-                                 '" + rec["LK"] + "', \
-                                 '" + rec["DGID"] + "', \
-                                 '" + rec["T_HOLD"] + "', \
-                                 '" + rec["BTH_DGID"] + "', \
-                                 '" + rec["BTH_TOUT"] + "', \
-                                 '" + rec["BTH_TCORR"] + "');"
-    c = conn.cursor()
-    c.execute(sql_insert_values)
-    conn.commit()
-    lock.release()
+    try:
+        sql_insert_values = """INSERT INTO connected (linked, call, IP, port, TC, CF, LO, LK,
+                               DGID, T_HOLD, BTH_DGID, BTH_TOUT, BTH_TCORR)
+                               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+        c = conn.cursor()
+        c.execute(sql_insert_values, (
+            rec.get("linked", ""), rec.get("call", ""), rec.get("IP", ""),
+            rec.get("port", ""), rec.get("TC", ""), rec.get("CF", ""),
+            rec.get("LO", ""), rec.get("LK", ""), rec.get("DGID", ""),
+            rec.get("T_HOLD", ""), rec.get("BTH_DGID", ""),
+            rec.get("BTH_TOUT", ""), rec.get("BTH_TCORR", ""),
+        ))
+        conn.commit()
+    finally:
+        lock.release()
     print("gw inserted in table at " + add_time())
+
 
 # *** BLOCKED TABLE
 def update_blocked_table(rec):
     lock.acquire()
-    sql = "SELECT call FROM blocked WHERE call ='" + rec['call'] + "';"
-    c = conn.cursor()
-    c.execute(sql)
-    if ( len(c.fetchall()) > 0 ): 
-        print(f"{rec['call']} is blocked and already in db")
-    else:
-        sql_insert_values = "INSERT INTO blocked (time,call,BR,TR) \
-                             VALUES ('" + rec["time"] + "', \
-                                     '" + rec["call"] + "', \
-                                     '" + rec["BR"] + "', \
-                                     '" + rec["TR"] + "');"
+    try:
+        sql = "SELECT call FROM blocked WHERE call = ?;"
         c = conn.cursor()
-        c.execute(sql_insert_values)
-        conn.commit()
-        print(f"{rec['call']} inserted in blocked table at {rec['time']}")
-    lock.release()
+        c.execute(sql, (rec['call'],))
+        if ( len(c.fetchall()) > 0 ):
+            print(f"{rec['call']} is blocked and already in db")
+        else:
+            sql_insert_values = "INSERT INTO blocked (time, call, BR, TR) VALUES (?,?,?,?);"
+            c = conn.cursor()
+            c.execute(sql_insert_values, (rec["time"], rec["call"], rec["BR"], rec["TR"]))
+            conn.commit()
+            print(f"{rec['call']} inserted in blocked table at {rec['time']}")
+    finally:
+        lock.release()
+
 
 def rcv(s):
     global cl_lst
@@ -403,11 +429,11 @@ def rcv(s):
     global aprs_ssid
     global gid_desc
     global show_TB
+    global t_out
     while True:
         try:
             msg,adr = s.recvfrom(buffer)
             if ( msg == b"PONG" ):
-                global t_out
                 lock.acquire()
                 t_out = 0
                 lock.release()
@@ -415,35 +441,44 @@ def rcv(s):
             if ( msg[0:6] == b"CONNOK" ):
                 answer = msg.decode("utf-8")
                 p = answer.split(":")
-                print(f"\nserver answered, established with my IP:{p[1]} PORT:{p[2]}\n")
+                if len(p) >= 3:
+                    print(f"\nserver answered, established with my IP:{p[1]} PORT:{p[2]}\n")
+                else:
+                    print(f"\nserver answered: {answer}\n")
                 print(f"show TB status:{show_TB}\n")
                 try:
+                    lock.acquire()
                     sql = "DELETE FROM reflector;"
                     c = conn.cursor()
                     c.execute(sql)
                     conn.commit()
-                except:
+                except Exception:
                     pass
-            else: 
+                finally:
+                    try:
+                        lock.release()
+                    except Exception:
+                        pass
+            else:
                 # load the json data to a string
                 resp = json.loads(msg)
-                
+
                 for item in resp:
-                    # reflector info                    
+                    # reflector info
                     if ( item == "system" ):
                         time.sleep(1)
                         update_reflector_table(resp)
                         continue
-                    
+
                     # starting stream
                     if ( item == "stream_start" ):
                         strm_rec["status"]    = "TX"
                         strm_rec["stream_id"] = resp["stream_start"]
                         strm_rec["call"]      = resp["call"]
-                        strm_rec["target"]    = resp["target"]  
+                        strm_rec["target"]    = resp["target"]
                         strm_rec["gw"]        = resp["gw"]
                         strm_rec["dgid"]      = resp["dgid"]
-                        strm_rec["gid_desc"]  = gid_desc.get(resp["dgid"], "not assigned") # returns the value for the specified ID
+                        strm_rec["gid_desc"]  = gid_desc.get(str(resp["dgid"]), "not assigned")
                         temp = str.split(resp["time"])
                         strm_rec["time"]      = temp[1][:8] # begin TX time
                         strm_rec["CS"]        = resp["CS"]
@@ -475,7 +510,7 @@ def rcv(s):
                         strm_rec["latitude"]    = ""
                         strm_rec["longitude"]   = ""
                         if ( aprs_active == "1" ):
-                            strm_rec["aprs"]        = "https://aprs.fi/" + purge_call(resp["call"]) + aprs_ssid
+                            strm_rec["aprs"]        = "https://aprs.fi/" + purge_call(resp["call"]) + (aprs_ssid or "")
                         else:
                             strm_rec["aprs"] = ""
                         strm_rec["radio_code"]  = ""
@@ -486,7 +521,7 @@ def rcv(s):
                         strm_rec["uplink"]      = ""
                         strm_rec["downlink"]    = ""
                         strm_rec["downlink_id"] = ""
-                        strm_rec["uplink_id"]   = ""                    
+                        strm_rec["uplink_id"]   = ""
                         insert_new_stream_in_table(strm_rec)
                         continue
 
@@ -496,7 +531,7 @@ def rcv(s):
                         _uplink_id   = resp["Rem1+2"][5:]
                         update01_stream_in_table(_st_id, _downlink_id, _uplink_id)
                         continue
-                      
+
                     if ( item == "stream_id02" ):
                         _st_id      = resp["stream_id02"]
                         _station_id = resp["Rem3+4"][:5]
@@ -512,7 +547,7 @@ def rcv(s):
 
                     if ( item == "stream_id04" ):
                         _st_id     = resp["stream_id04"]
-                        _latitude  = resp["latitude"][:9].ljust(9, "0") 
+                        _latitude  = resp["latitude"][:9].ljust(9, "0")
                         _longitude = resp["longitude"][:9].ljust(9, "0")
                         update04_stream_in_table(_st_id, _latitude, _longitude)
                         continue
@@ -530,28 +565,24 @@ def rcv(s):
                     if ( item == "stream_end" ):
                         _st_id = resp["stream_end"]
                         _status = resp["type"]
-                        t_end = resp["time"]
                         temp = str.split(resp["time"])
                         _time = temp[1][:8] # stop TX time
                         t_end = _time
-                        t_start = get_start_time_from_db(_st_id)    
+                        t_start = get_start_time_from_db(_st_id)
                         d = calc_qso_time(t_end, t_start)
-                        # _time = datetime.today().strftime('%A')[:3] + " " + _time + "(" + str(d[2:])+ ")"
                         _time = _time + "(" + str(d[2:])+ ")"
-                        close_stream_in_table(_st_id, _status, _time) 
+                        close_stream_in_table(_st_id, _status, _time)
                         continue
 
                     # qso too long!!
                     if ( item == "stream_timeout" ):
                         _st_id     = resp["stream_timeout"]
                         _status = "TO" # timeout
-                        t_end = resp["time"]
                         temp = str.split(resp["time"])
                         _time = temp[1][:8] # stop TX time
                         t_end = _time
-                        t_start = get_start_time_from_db(_st_id) 
+                        t_start = get_start_time_from_db(_st_id)
                         d = calc_qso_time(t_end, t_start)
-                        #_time = datetime.today().strftime('%A')[:3] + " " + _time + "(" + str(d[2:])+ ")"
                         _time = _time + "(" + str(d[2:])+ ")"
                         close_stream_in_table(_st_id, _status, _time) # as normal ending qso for me
                         continue
@@ -591,8 +622,6 @@ def rcv(s):
                             strm_blk["downlink"]    = ""
                             strm_blk["downlink_id"] = ""
                             strm_blk["uplink_id"]   = ""
-                            now = datetime.now() # current date and time
-                            strm_blk["date_time"]  = now.strftime("%Y-%m-%d %H:%M:%S")
                             insert_new_stream_in_table(strm_blk)
                         continue
 
@@ -607,9 +636,10 @@ def rcv(s):
                                 conn.commit()
                                 print("gw list erased")
                                 cl_lst = False
-                            except:
+                            except Exception:
                                 pass
-                            lock.release()
+                            finally:
+                                lock.release()
                         lnkd_rec["linked"] = resp["linked"]
                         lnkd_rec["call"]   = resp["call"]
                         lnkd_rec["IP"]     = obscure_IP(resp["IP"]) # privacy rule
@@ -624,7 +654,7 @@ def rcv(s):
                             lnkd_rec["LK"] = "No"
                         else:
                             lnkd_rec["LK"] = "Yes"
-                        lnkd_rec["DGID"]   = resp["DGID"] + " (" +  gid_desc.get(resp["DGID"], "not assigned") + ")" # returns the value for the specified ID
+                        lnkd_rec["DGID"]   = resp["DGID"] + " (" +  gid_desc.get(str(resp["DGID"]), "not assigned") + ")"
                         if ( resp["T_HOLD"] == "0" ):
                             lnkd_rec["T_HOLD"] = "Movable"
                         elif ( resp["T_HOLD"] == "-1" ):
@@ -645,21 +675,22 @@ def rcv(s):
                     if ( item == "total_linked" ):
                         print(f"received {resp['total_linked']} gws")
                         cl_lst = True # linked gw list can be cleared next time
-                        # but...
                         # use this procedure to purge streams (older than 1 hour)
                         lock.acquire()
-                        c = conn.cursor()
-                        c.execute("SELECT date_time FROM streams;")
-                        if ( len(c.fetchall()) > 100 ): # check to delete records if only > 100
-                            sql_purge_streams = "DELETE FROM streams WHERE date_time < datetime('now', '-1 hour');"
+                        try:
                             c = conn.cursor()
-                            c.execute(sql_purge_streams)
-                            rd = c.rowcount
-                            conn.commit()
-                            print(f"* purged ({rd})old streams (older than 1 hour)")
-                        else:
-                            pass 
-                        lock.release()
+                            c.execute("SELECT date_time FROM streams;")
+                            if ( len(c.fetchall()) > 100 ): # check to delete records if only > 100
+                                sql_purge_streams = "DELETE FROM streams WHERE date_time < datetime('now', '-1 hour');"
+                                c = conn.cursor()
+                                c.execute(sql_purge_streams)
+                                rd = c.rowcount
+                                conn.commit()
+                                print(f"* purged ({rd})old streams (older than 1 hour)")
+                        except Exception as e:
+                            print("purge error: " + str(e))
+                        finally:
+                            lock.release()
                         #
                         if ( resp["total_linked"] == "0" ):
                             # clear now!
@@ -670,14 +701,14 @@ def rcv(s):
                                 c.execute(sql)
                                 conn.commit()
                                 print("no gws in reflector")
-                            except:
+                            except Exception:
                                 pass
-                            lock.release()
+                            finally:
+                                lock.release()
                         continue
 
-                    # blocked callisgns (in time only)
+                    # blocked callsigns (in time only)
                     if ( item == "blk_time" ):
-                        # blck_rec["blk_time"] = resp["blk_time"]
                         blck_rec["time"] = add_time()
                         blck_rec["call"] = resp["call"]
                         if ( resp["BR"] == "RCT" ):
@@ -694,7 +725,7 @@ def rcv(s):
                             # is table blocked cleared ?
                             if ( cl_lst_blk == True ):
                                 print("no blocked callsigns in reflector (in time)")
-                            else:    
+                            else:
                                 lock.acquire()
                                 try:
                                     sql = "DELETE FROM blocked;"
@@ -703,138 +734,141 @@ def rcv(s):
                                     conn.commit()
                                     print("blocked list erased before new data")
                                     cl_lst_blk = True
-                                except:
+                                except Exception:
                                     pass
-                                lock.release()                            
-                            
+                                finally:
+                                    lock.release()
+
         except Exception as e:
             print(str(e))
 
-print(f"starting... version: {VERSION}")
 
-# init and start socket/conn pYSF server
-UDPClientSocket = socket.socket(family=socket.AF_INET, type=socket.SOCK_DGRAM)
-UDPClientSocket.sendto(str.encode(conn_msg), srv_addr_port)
-print("done - socket connection with pYSF3 server")
-
-# init threads
-threading.Thread(target=pingpong,args=(UDPClientSocket,)).start()      
-threading.Thread(target=rcv,args=(UDPClientSocket,)).start()
-threading.Thread(target=timeout,args=(UDPClientSocket,)).start()
-print("done - threads initialized")
-
-# init database
-conn = create_connection(db)
-# define fields in tables
-sql_create_reflector_table = """
-                             CREATE TABLE reflector (
-                             ID INTEGER PRIMARY KEY AUTOINCREMENT,
-                             system TEXT,
-                             ver TEXT,
-                             REF_ID TEXT NOT NULL,
-                             REF_NAME TEXT,
-                             REF_DESC TEXT,
-                             date_time TEXT,
-                             APRS_EN TEXT,
-                             APRS_SSID TEXT,
-                             contact TEXT,
-                             web TEXT,
-                             dgid_loc TEXT,
-                             dgid_def TEXT,
-                             dgid_list TEXT); 
-                             """
-sql_create_streams_table = """
-                           CREATE TABLE streams (
-                           status TEXT, 
-                           stream_id INTEGER NOT NULL, 
-                           call TEXT NOT NULL, 
-                           target TEXT, 
-                           gw TEXT, 
-                           dgid TEXT,
-                           gid_desc TEXT,
-                           time TEXT, 
-                           CS TEXT, 
-                           CM TEXT, 
-                           FT TEXT, 
-                           Dev TEXT, 
-                           MR TEXT, 
-                           VoIP TEXT, 
-                           DT TEXT, 
-                           SQL TEXT, 
-                           SQC TEXT, 
-                           latitude TEXT, 
-                           longitude TEXT, 
-                           aprs TEXT, 
-                           radio_code TEXT, 
-                           station_id TEXT, 
-                           radio_id TEXT, 
-                           dst TEXT, 
-                           src TEXT, 
-                           uplink TEXT, 
-                           downlink TEXT, 
-                           downlink_id TEXT, 
-                           uplink_id TEXT,
-                           date_time TEXT);
-                           """ # aprs field is NOT sent by pYSF3, also date_time is used for purge and gid_desc is for easiest on dashboard
-sql_create_connected_table = """
-                             CREATE TABLE connected (
-                             ID INTEGER PRIMARY KEY AUTOINCREMENT,
-                             linked TEXT, 
-                             call TEXT NOT NULL, 
-                             IP TEXT, 
-                             port TEXT, 
-                             TC TEXT, 
-                             CF TEXT, 
-                             LO TEXT, 
-                             LK TEXT, 
-                             DGID TEXT,
-                             T_HOLD TEXT,
-                             BTH_DGID TEXT,
-                             BTH_TOUT TEXT,
-                             BTH_TCORR TEXT);
-                             """
-sql_create_blocked_table = """
-                           CREATE TABLE blocked (
-                           ID INTEGER PRIMARY KEY AUTOINCREMENT,
-                           time TEXT, 
-                           call TEXT NOT NULL, 
-                           BR TEXT,  
-                           TR TEXT);
-                           """
-# create tables
-if conn is not None:
-    # create reflector table
+def init_db(conn):
+    sql_create_reflector_table = """
+                                 CREATE TABLE IF NOT EXISTS reflector (
+                                 ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                                 system TEXT,
+                                 ver TEXT,
+                                 REF_ID TEXT NOT NULL,
+                                 REF_NAME TEXT,
+                                 REF_DESC TEXT,
+                                 date_time TEXT,
+                                 APRS_EN TEXT,
+                                 APRS_SSID TEXT,
+                                 contact TEXT,
+                                 web TEXT,
+                                 dgid_loc TEXT,
+                                 dgid_def TEXT,
+                                 dgid_list TEXT);
+                                 """
+    sql_create_streams_table = """
+                               CREATE TABLE IF NOT EXISTS streams (
+                               status TEXT,
+                               stream_id INTEGER NOT NULL,
+                               call TEXT NOT NULL,
+                               target TEXT,
+                               gw TEXT,
+                               dgid TEXT,
+                               gid_desc TEXT,
+                               time TEXT,
+                               CS TEXT,
+                               CM TEXT,
+                               FT TEXT,
+                               Dev TEXT,
+                               MR TEXT,
+                               VoIP TEXT,
+                               DT TEXT,
+                               SQL TEXT,
+                               SQC TEXT,
+                               latitude TEXT,
+                               longitude TEXT,
+                               aprs TEXT,
+                               radio_code TEXT,
+                               station_id TEXT,
+                               radio_id TEXT,
+                               dst TEXT,
+                               src TEXT,
+                               uplink TEXT,
+                               downlink TEXT,
+                               downlink_id TEXT,
+                               uplink_id TEXT,
+                               date_time TEXT);
+                               """
+    sql_create_connected_table = """
+                                 CREATE TABLE IF NOT EXISTS connected (
+                                 ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                                 linked TEXT,
+                                 call TEXT NOT NULL,
+                                 IP TEXT,
+                                 port TEXT,
+                                 TC TEXT,
+                                 CF TEXT,
+                                 LO TEXT,
+                                 LK TEXT,
+                                 DGID TEXT,
+                                 T_HOLD TEXT,
+                                 BTH_DGID TEXT,
+                                 BTH_TOUT TEXT,
+                                 BTH_TCORR TEXT);
+                                 """
+    sql_create_blocked_table = """
+                               CREATE TABLE IF NOT EXISTS blocked (
+                               ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                               time TEXT,
+                               call TEXT NOT NULL,
+                               BR TEXT,
+                               TR TEXT);
+                               """
     lock.acquire()
-    c = conn.cursor()
-    c.execute(sql_create_reflector_table)
-    lock.release()
-
-    # create streams table
-    lock.acquire()
-    c = conn.cursor()
-    c.execute(sql_create_streams_table)
-    c.execute("CREATE INDEX i_date_time on streams(date_time);")
-    lock.release()
-
-    # create connected table
-    lock.acquire()
-    c = conn.cursor()
-    c.execute(sql_create_connected_table)
-    c.execute("CREATE INDEX i_CF on connected(CF);")
-    lock.release()
-
-    # create blocked table
-    lock.acquire()
-    c = conn.cursor()
-    c.execute(sql_create_blocked_table)
-    c.execute("CREATE INDEX i_time on blocked(time);")
-    lock.release()
-
+    try:
+        c = conn.cursor()
+        c.execute(sql_create_reflector_table)
+        c.execute(sql_create_streams_table)
+        c.execute("CREATE INDEX IF NOT EXISTS i_date_time on streams(date_time);")
+        c.execute(sql_create_connected_table)
+        c.execute("CREATE INDEX IF NOT EXISTS i_CF on connected(CF);")
+        c.execute(sql_create_blocked_table)
+        c.execute("CREATE INDEX IF NOT EXISTS i_time on blocked(time);")
+        conn.commit()
+    finally:
+        lock.release()
     print("done - new db created with empty tables")
-else:
-    print("can't work with the database, exiting...")
-    sys.exit()
 
-# idle status, waiting server input...
-while True:
-    time.sleep(2)
+
+def main():
+    global conn
+    print(f"starting... version: {VERSION}")
+
+    # init database BEFORE threads (avoid race on conn)
+    conn = create_connection(db)
+    if conn is None:
+        print("can't work with the database, exiting...")
+        sys.exit(1)
+    init_db(conn)
+
+    # init and start socket/conn pYSF server
+    UDPClientSocket = socket.socket(family=socket.AF_INET, type=socket.SOCK_DGRAM)
+    UDPClientSocket.sendto(str.encode(conn_msg), srv_addr_port)
+    print("done - socket connection with pYSF3 server")
+
+    # init threads (daemon so Ctrl+C closes cleanly)
+    threading.Thread(target=pingpong, args=(UDPClientSocket,), daemon=True).start()
+    threading.Thread(target=rcv,      args=(UDPClientSocket,), daemon=True).start()
+    threading.Thread(target=timeout,  args=(UDPClientSocket,), daemon=True).start()
+    print("done - threads initialized")
+
+    # idle status, waiting server input...
+    try:
+        while True:
+            time.sleep(2)
+    except KeyboardInterrupt:
+        print("\nstopped by user")
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()
